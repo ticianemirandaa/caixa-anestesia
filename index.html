@@ -259,6 +259,8 @@ details.itemcard[open]>summary{border-bottom:1px solid var(--border); background
 .cad-chip.warn{background:var(--warn-bg); color:var(--warn);}
 .cad-chip.danger{background:var(--danger-bg); color:var(--danger);}
 details.itemcard .it-body{padding:10px 12px 12px;}
+.aud-mud{margin:8px 0 0 18px; padding:0; max-height:50vh; overflow:auto;}
+.aud-mud li{margin-bottom:4px; overflow-wrap:anywhere;}
 details.aud-box>summary{cursor:pointer; font-weight:700; padding:8px 0; font-size:16px;}
 .badge.g-alta{background:var(--danger-bg); color:var(--danger);}
 .badge.g-media{background:var(--orange-bg); color:var(--orange);}
@@ -511,7 +513,7 @@ tr.aud-rev td{opacity:.55;}
         <button class="btn" id="btnAddUsuario">+ Adicionar usuário</button>
       </div>
       <div class="table-wrap">
-        <table id="usuariosTable"><thead><tr><th>Nome</th><th>Matrícula</th><th></th></tr></thead><tbody></tbody></table>
+        <table id="usuariosTable"><thead><tr><th>Nome</th><th>Matrícula</th><th>Senha</th><th></th></tr></thead><tbody></tbody></table>
       </div>
     </div>
   </section>
@@ -539,13 +541,22 @@ tr.aud-rev td{opacity:.55;}
       <h2>Medicamentos cadastrados</h2>
       <div class="muted" style="margin-bottom:8px;">O que há dentro das caixas: princípio ativo, quantidade, apresentação comercial e código. Edite e toque em Salvar: a mudança vale para <b>todas</b> as caixas.</div>
       <details class="menu-exp" id="medNovoBox" style="margin-bottom:10px;">
-        <summary>➕ Novo medicamento (entra em todas as caixas)</summary>
+        <summary>➕ Novo medicamento</summary>
+        <div class="flex" style="margin-bottom:8px;align-items:center;">
+          <label class="muted">Onde incluir:</label>
+          <select id="novoMedDestino" style="flex:1;min-width:220px;">
+            <option value="todas">Em todas as caixas</option>
+            <option value="escolher">Só nas caixas que eu escolher</option>
+            <option value="catalogo">Em nenhuma caixa (só salvar como mapeado)</option>
+          </select>
+        </div>
+        <div id="novoMedCaixas" class="flex" style="display:none;margin-bottom:8px;"></div>
         <div class="flex" style="margin-bottom:8px;">
           <input type="text" id="novoMedPri" placeholder="Princípio ativo" style="flex:2;min-width:170px;">
           <input type="text" id="novoMedNome" placeholder="Apresentação comercial" style="flex:3;min-width:200px;">
           <input type="text" id="novoMedCod" placeholder="Código" style="flex:1;min-width:110px;">
           <input type="number" id="novoMedQtd" min="1" step="1" placeholder="Qtde" style="width:80px;">
-          <button class="btn" id="btnAddMedNovo">Adicionar a todas as caixas</button>
+          <button class="btn" id="btnAddMedNovo">Adicionar</button>
         </div>
       </details>
       <details class="menu-exp" id="medHistBox" style="margin-bottom:10px;">
@@ -936,6 +947,8 @@ function findItemAnyCaixa(codigo){
     const it = findItemByCodigo(cid, codigo);
     if (it) return it;
   }
+  const ex=(state.catalogoExtra||{})[String(codigo)];
+  if(ex) return {codigo:ex.codigo, medicamento:ex.nome, qtde:Number(ex.qtde)||0, lotes:[], principioAtivo:ex.principio||'', semCaixa:true};
   return null;
 }
 function usuarioAtual(){ return state.usuarioId ? state.usuarios[state.usuarioId] : null; }
@@ -1327,12 +1340,14 @@ async function garantirUsuarioSelecionado(){
     const dados = await promptNovoUsuarioRapido();
     if (dados){
       const id = await addUsuario(dados.nome, dados.matricula);
-      state.usuarioId = id; saveLocalPrefs(); fillUsuarioSelect();
+      if (await cadastrarPinUsuario(id,{obrigatorio:true})) aplicarTrocaUsuario(id);
+      else return garantirUsuarioSelecionado();
     } else {
       return garantirUsuarioSelecionado();
     }
   } else if (escolha){
-    state.usuarioId = escolha; saveLocalPrefs(); fillUsuarioSelect();
+    if (await autenticarUsuario(escolha)) aplicarTrocaUsuario(escolha);
+    else return garantirUsuarioSelecionado();
   } else {
     return garantirUsuarioSelecionado();
   }
@@ -2699,12 +2714,156 @@ function renderHistDetalhe(confId){
 }
 
 /* ---------------- Usuários ---------------- */
+/* ---------------- Senha de 4 números por usuário + troca de usuário imediata ---------------- */
+function sha256Hex(texto){
+  const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  const bytes=Array.from(new TextEncoder().encode(String(texto)));
+  const bitLen=bytes.length*8;
+  bytes.push(0x80); while(bytes.length%64!==56) bytes.push(0);
+  const hi=Math.floor(bitLen/4294967296), lo=bitLen>>>0;
+  [hi,lo].forEach(v=>{ bytes.push((v>>>24)&255,(v>>>16)&255,(v>>>8)&255,v&255); });
+  const H=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const rotr=(x,n)=>(x>>>n)|(x<<(32-n));
+  for(let off=0; off<bytes.length; off+=64){
+    const w=new Array(64);
+    for(let i=0;i<16;i++) w[i]=((bytes[off+4*i]<<24)|(bytes[off+4*i+1]<<16)|(bytes[off+4*i+2]<<8)|bytes[off+4*i+3])>>>0;
+    for(let i=16;i<64;i++){ const s0=rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>>3); const s1=rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>>10); w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0; }
+    let [a,b,c,d,e,f,g,h]=H;
+    for(let i=0;i<64;i++){
+      const S1=rotr(e,6)^rotr(e,11)^rotr(e,25), ch=(e&f)^(~e&g), t1=(h+S1+ch+K[i]+w[i])>>>0;
+      const S0=rotr(a,2)^rotr(a,13)^rotr(a,22), mj=(a&b)^(a&c)^(b&c), t2=(S0+mj)>>>0;
+      h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+    }
+    H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0; H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+  }
+  return H.map(x=>x.toString(16).padStart(8,'0')).join('');
+}
+function novoSalPin(){
+  const a=new Uint8Array(8);
+  if(window.crypto&&window.crypto.getRandomValues) window.crypto.getRandomValues(a); else for(let i=0;i<8;i++) a[i]=Math.floor(Math.random()*256);
+  return Array.from(a).map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+function hashPin(pin, sal, uid){ return sha256Hex(sal+':'+uid+':'+pin); }
+function usuarioTemPin(u){ return !!(u && u.pinHash); }
+function pinConfere(uid, pin){ const u=state.usuarios[uid]; return !!(u && u.pinHash && u.pinHash===hashPin(pin, u.pinSalt||'', uid)); }
+const TENT_LIMITE={};
+function tentarComLimite(chave, confere, rotuloErro){
+  const t=TENT_LIMITE[chave]||(TENT_LIMITE[chave]={n:0, ate:0}); const agora=Date.now();
+  if(t.ate>agora) return 'Muitas tentativas. Aguarde '+Math.ceil((t.ate-agora)/1000)+'s.';
+  if(confere()){ t.n=0; return ''; }
+  t.n++;
+  if(t.n>=5){ t.n=0; t.ate=agora+30000; return rotuloErro+'. Aguarde 30s para tentar de novo.'; }
+  return rotuloErro+' ('+t.n+'/5).';
+}
+async function modalPin(o){
+  const dois=!!o.confirmar;
+  const campo=(id)=>'<input type="password" id="'+id+'" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="••••" style="font-size:26px;letter-spacing:12px;text-align:center;max-width:190px;">';
+  const html='<h3>'+escLog(o.titulo)+'</h3><div class="muted" style="margin-bottom:10px;">'+o.texto+'</div>'+
+    '<div class="row">'+campo('pinA')+'</div>'+
+    (dois?'<div class="row"><label class="muted">Repita a senha</label>'+campo('pinB')+'</div>':'')+
+    '<div id="pinMsg" style="color:var(--danger);min-height:20px;margin:6px 0;font-weight:600;"></div>'+
+    '<div class="actions">'+(o.esqueci?'<button class="btn secondary" id="pinEsqueci">Esqueci a senha</button>':'')+(o.cancelar===false?'':'<button class="btn secondary" id="pinCancel">'+escLog(o.rotuloCancelar||'Cancelar')+'</button>')+'<button class="btn" id="pinOk">'+escLog(o.rotuloOk||'Confirmar')+'</button></div>';
+  const p=showModal(html);
+  const A=document.getElementById('pinA'), B=document.getElementById('pinB'), M=document.getElementById('pinMsg');
+  const soNum=(el)=>{ el.value=el.value.replace(/\D/g,'').slice(0,4); };
+  const validar=()=>{
+    const a=A.value;
+    if(!/^\d{4}$/.test(a)){ M.textContent='Digite 4 números.'; A.focus(); return; }
+    if(dois && B.value!==a){ M.textContent='As duas senhas não são iguais.'; B.value=''; B.focus(); return; }
+    if(o.checar){ const m=o.checar(a); if(m){ M.textContent=m; A.value=''; if(B) B.value=''; A.focus(); return; } }
+    closeModal(a);
+  };
+  A.addEventListener('input', ()=>{ soNum(A); M.textContent=''; if(A.value.length===4){ if(dois) B.focus(); else validar(); } });
+  if(B) B.addEventListener('input', ()=>{ soNum(B); M.textContent=''; if(B.value.length===4) validar(); });
+  [A,B].forEach(el=>{ if(el) el.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); validar(); } }); });
+  document.getElementById('pinOk').onclick=validar;
+  const bc=document.getElementById('pinCancel'); if(bc) bc.onclick=()=>closeModal(null);
+  const be=document.getElementById('pinEsqueci'); if(be) be.onclick=()=>closeModal('__esqueci__');
+  setTimeout(()=>{ if(A) A.focus(); }, 60);
+  return await p;
+}
+async function modalMatricula(u){
+  const html='<h3>Redefinir senha</h3><div class="muted" style="margin-bottom:10px;">Para redefinir a senha de <b>'+escLog(u.nome)+'</b>, digite a <b>matrícula</b> cadastrada para este usuário.</div>'+
+    '<div class="row"><input type="text" id="rdMat" class="small-input" autocomplete="off"></div>'+
+    '<div id="rdMsg" style="color:var(--danger);min-height:20px;margin:6px 0;font-weight:600;"></div>'+
+    '<div class="actions"><button class="btn secondary" id="rdCancel">Cancelar</button><button class="btn" id="rdOk">Continuar</button></div>';
+  const p=showModal(html);
+  const I=document.getElementById('rdMat'), M=document.getElementById('rdMsg');
+  const norm=(v)=>String(v||'').trim().toLowerCase();
+  const validar=()=>{
+    const m=tentarComLimite('mat:'+u.nome, ()=>norm(I.value)===norm(u.matricula), 'Matrícula incorreta');
+    if(m){ M.textContent=m; I.value=''; I.focus(); return; }
+    closeModal(true);
+  };
+  I.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); validar(); } });
+  document.getElementById('rdOk').onclick=validar;
+  document.getElementById('rdCancel').onclick=()=>closeModal(null);
+  setTimeout(()=>I.focus(), 60);
+  return await p;
+}
+async function salvarPinUsuario(uid, pin){
+  const sal=novoSalPin();
+  const campos={pinHash:hashPin(pin, sal, uid), pinSalt:sal, pinAtualizadoEm:new Date().toISOString()};
+  Object.assign(state.usuarios[uid], campos);
+  let ok=true;
+  if(dbApi){ try{ await dbApi.doc('usuarios/'+uid).set(campos, {merge:true}); }catch(e){ ok=false; console.error(e); mostrarToast('⚠️ A senha não sincronizou agora. Tente de novo com internet.','erro'); } }
+  try{ renderUsuariosTable(); }catch(e){}
+  return ok;
+}
+async function cadastrarPinUsuario(uid, opts){
+  opts=opts||{}; const u=state.usuarios[uid]; if(!u) return false;
+  const tinha=usuarioTemPin(u);
+  const pin=await modalPin({titulo:(tinha?'Nova senha de ':'Crie a senha de ')+u.nome, texto:(tinha?'Digite a nova senha de <b>4 números</b>.':'Defina uma senha de <b>4 números</b>. Você vai usá-la sempre que entrar no seu usuário.'), confirmar:true, rotuloOk:'Salvar senha', rotuloCancelar:opts.obrigatorio===false?'Agora não':'Cancelar'});
+  if(!pin) return false;
+  const ok=await salvarPinUsuario(uid, pin);
+  mostrarToast(ok?'🔒 Senha salva.':'⚠️ Senha salva só neste aparelho.', ok?undefined:'erro');
+  registrarLog('Usuários','Alterar',(tinha?'Senha alterada':'Senha cadastrada')+': '+u.nome, undefined, {usuarioId:uid, usuarioNome:u.nome, matricula:u.matricula||''});
+  return true;
+}
+async function redefinirPinPorMatricula(uid){
+  const u=state.usuarios[uid]; if(!u) return false;
+  if(!String(u.matricula||'').trim()){ mostrarToast('Este usuário não tem matrícula cadastrada, então não dá para redefinir por aqui.','erro'); return false; }
+  const ok=await modalMatricula(u); if(!ok) return false;
+  const feito=await cadastrarPinUsuario(uid,{obrigatorio:true});
+  if(feito) registrarLog('Usuários','Alterar','Senha redefinida pela matrícula: '+u.nome, undefined, {usuarioId:uid, usuarioNome:u.nome, matricula:u.matricula||''});
+  return feito;
+}
+async function autenticarUsuario(uid){
+  const u=state.usuarios[uid]; if(!u) return false;
+  if(!usuarioTemPin(u)) return await cadastrarPinUsuario(uid,{obrigatorio:true});
+  for(;;){
+    const r=await modalPin({titulo:'Senha de '+u.nome, texto:'Digite sua senha de 4 números.', esqueci:true, checar:(pin)=>tentarComLimite('pin:'+uid, ()=>pinConfere(uid,pin), 'Senha incorreta')});
+    if(r===null||r===undefined) return false;
+    if(r==='__esqueci__'){ if(await redefinirPinPorMatricula(uid)) return true; continue; }
+    return true;
+  }
+}
+async function alterarSenhaUsuario(uid){
+  const u=state.usuarios[uid]; if(!u) return false;
+  if(usuarioTemPin(u)){
+    const r=await modalPin({titulo:'Senha atual de '+u.nome, texto:'Digite a senha atual para trocá-la.', esqueci:true, checar:(pin)=>tentarComLimite('pin:'+uid, ()=>pinConfere(uid,pin), 'Senha incorreta')});
+    if(r===null||r===undefined) return false;
+    if(r==='__esqueci__') return await redefinirPinPorMatricula(uid);
+  }
+  return await cadastrarPinUsuario(uid,{obrigatorio:true});
+}
+async function lembrarPinSeFaltar(){
+  const u=usuarioAtual(); if(!u||usuarioTemPin(u)) return;
+  await cadastrarPinUsuario(state.usuarioId,{obrigatorio:false});
+}
+function aplicarTrocaUsuario(id){
+  state.usuarioId=id||null; saveLocalPrefs(); fillUsuarioSelect();
+  try{ renderOcupacaoBanner(); }catch(e){ console.error(e); }
+  try{ if(heartbeatInterval) marcarEmUso(); }catch(e){ console.error(e); }
+  try{ renderUsuariosTable(); }catch(e){ console.error(e); }
+  const u=usuarioAtual(); if(u) mostrarToast('👤 '+u.nome);
+}
 function renderUsuariosTable(){
   const tbody = document.querySelector('#usuariosTable tbody');
   const rows = Object.entries(state.usuarios);
   tbody.innerHTML = rows.map(([id,u])=>
-    '<tr><td>'+esc(u.nome)+'</td><td>'+esc(u.matricula||'—')+'</td><td><button class="btn danger btnDelUsuario" data-id="'+id+'" style="padding:4px 8px;">✕</button></td></tr>'
-  ).join('') || '<tr><td colspan="3" class="muted">Nenhum usuário cadastrado ainda.</td></tr>';
+    '<tr><td>'+esc(u.nome)+(id===state.usuarioId?' <span class="badge ok">em uso</span>':'')+'</td><td>'+esc(u.matricula||'—')+'</td><td>'+(usuarioTemPin(u)?'🔒 definida':'⚠️ sem senha')+'</td><td style="white-space:nowrap;"><button class="btn secondary btnSenhaUsuario" data-id="'+id+'" style="padding:4px 8px;">🔑 Senha</button> <button class="btn danger btnDelUsuario" data-id="'+id+'" style="padding:4px 8px;">✕</button></td></tr>'
+  ).join('') || '<tr><td colspan="4" class="muted">Nenhum usuário cadastrado ainda.</td></tr>';
 }
 function fillUsuarioSelect(){
   const sel = document.getElementById('usuarioSelect');
@@ -2779,6 +2938,7 @@ document.getElementById('mapeamentoScanInput').addEventListener('keydown', (e)=>
 function opcoesMedicamentosHtml(selecionado){
   const vistos=new Set(); const opts=[];
   Object.values(state.referencia).forEach(c=>(c.itens||[]).forEach(it=>{ const k=String(it.codigo); if(!vistos.has(k)){vistos.add(k);opts.push(it);} }));
+  Object.values(state.catalogoExtra||{}).forEach(ex=>{ const k=String(ex.codigo); if(!vistos.has(k)){ vistos.add(k); opts.push({codigo:ex.codigo, medicamento:ex.nome}); } });
   opts.sort((a,b)=>(a.medicamento||'').localeCompare(b.medicamento||''));
   const sel=String(selecionado==null?'':selecionado);
   let html=opts.map(it=>'<option value="'+esc(String(it.codigo))+'"'+(String(it.codigo)===sel?' selected':'')+'>'+esc(it.medicamento)+' ('+esc(String(it.codigo))+')</option>').join('');
@@ -3042,6 +3202,98 @@ function listaLogAuditoria(){
   const falhos=(state.logFalhos||[]).filter(f=>!base.some(b=>b.id===f.id)).map(f=>Object.assign({}, f, {__falhou:true}));
   return falhos.concat(base).sort((a,b)=>String(b.criadoEm).localeCompare(String(a.criadoEm))).slice(0,300);
 }
+/* ---------- Registro de ações: texto legível do que mudou ---------- */
+const LOG_ROTULOS={medicamento:'Medicamento', nome:'Nome', codigo:'Código', qtde:'Quantidade', principioAtivo:'Princípio ativo', principio:'Princípio ativo', loteFornecedor:'Lote fornecedor', loteInstitucional:'Lote institucional', validade:'Validade', qtdeMax:'Qtd. no lote', codigoMedicamento:'Código do medicamento', codigoLido:'Código lido', matricula:'Matrícula', data:'Data', hora:'Hora', caixaNome:'Caixa', caixaId:'Caixa', status:'Status', lacre1:'Lacre 1', lacre2:'Lacre 2', tipo:'Tipo', resultado:'Resultado'};
+function logRot(k){ return LOG_ROTULOS[k]||k; }
+function logVal(v,k){
+  if(v===null||v===undefined||v==='') return '(vazio)';
+  const t=String(v);
+  if(/validade|^data$/i.test(k||'') && /^\d{4}-\d{2}-\d{2}/.test(t)) return fmtDateBR(t.slice(0,10));
+  return t;
+}
+function logDifCampos(a,b){
+  const out=[]; const ks=Array.from(new Set(Object.keys(a||{}).concat(Object.keys(b||{}))));
+  ks.forEach(k=>{
+    if(k==='atualizadoEm'||k==='criadoEm') return;
+    const x=a?a[k]:undefined, y=b?b[k]:undefined;
+    if((x&&typeof x==='object')||(y&&typeof y==='object')) return;
+    if(String(x==null?'':x)!==String(y==null?'':y)) out.push(logRot(k)+': '+logVal(x,k)+' → '+logVal(y,k));
+  });
+  return out;
+}
+function logDifCadastro(antes,depois){
+  const out=[]; antes=antes||{}; depois=depois||{};
+  if(antes.nome!==depois.nome) out.push('Nome da caixa: '+logVal(antes.nome)+' → '+logVal(depois.nome));
+  const chave=(it)=>String(it.codigo||'')||('#'+(it.medicamento||''));
+  const ma={}, md={};
+  (antes.itens||[]).forEach(it=>{ ma[chave(it)]=it; }); (depois.itens||[]).forEach(it=>{ md[chave(it)]=it; });
+  Object.keys(md).forEach(k=>{ if(!ma[k]) out.push('Medicamento incluído: '+k+' · '+(md[k].medicamento||'')); });
+  Object.keys(ma).forEach(k=>{ if(!md[k]) out.push('Medicamento removido: '+k+' · '+(ma[k].medicamento||'')); });
+  const lk=(l)=>(l.loteFornecedor||'—')+' / '+(l.loteInstitucional||'—');
+  const mapaLotes=(arr)=>{ const m={}; (arr||[]).filter(l=>l&&(l.loteFornecedor||l.loteInstitucional||l.validade)).forEach(l=>{ m[lk(l)]=l; }); return m; };
+  Object.keys(md).forEach(k=>{
+    const x=ma[k], y=md[k]; if(!x) return;
+    const tag=k+' · '+(y.medicamento||x.medicamento||'')+' — ';
+    logDifCampos({medicamento:x.medicamento, qtde:x.qtde, principioAtivo:x.principioAtivo},{medicamento:y.medicamento, qtde:y.qtde, principioAtivo:y.principioAtivo}).forEach(l=>out.push(tag+l));
+    const la=mapaLotes(x.lotes), ld=mapaLotes(y.lotes);
+    Object.keys(ld).forEach(q=>{
+      if(!la[q]) out.push(tag+'lote incluído '+q+(ld[q].validade?' (validade '+logVal(ld[q].validade,'validade')+')':''));
+      else logDifCampos({validade:la[q].validade, qtdeMax:la[q].qtdeMax},{validade:ld[q].validade, qtdeMax:ld[q].qtdeMax}).forEach(l=>out.push(tag+'lote '+q+' — '+l));
+    });
+    Object.keys(la).forEach(q=>{ if(!ld[q]) out.push(tag+'lote removido '+q); });
+  });
+  return out;
+}
+function logResumoObjeto(o){
+  const out=[]; const ign={id:1, criadoEm:1, atualizadoEm:1};
+  const andar=(obj)=>{ Object.keys(obj).forEach(k=>{
+    const v=obj[k]; if(ign[k]||v===null||v===undefined||v==='') return;
+    if(Array.isArray(v)){ out.push(logRot(k)+': '+v.length+' item(ns)'); return; }
+    if(typeof v==='object'){ andar(v); return; }
+    out.push(logRot(k)+': '+logVal(v,k));
+  }); };
+  andar(o); return out.slice(0,14);
+}
+function descreverLog(rec){
+  let d; try{ d=JSON.parse(rec.detalhe); }catch(e){ return []; }
+  if(d===null||typeof d!=='object') return [];
+  if(d.truncado) return ['Havia dados demais para detalhar aqui. O resumo da tabela descreve a mudança.'];
+  if(Array.isArray(d)) return ['Registros: '+d.map(x=>x&&typeof x==='object'?(x.confId||x.id||x.nome||'?'):x).join(', ')];
+  if(d.combinacoes){
+    const l=d.combinacoes.slice(0,15).map(x=>x.cod+' · '+(x.antes||'(vazio)')+' → '+x.depois+' (×'+x.n+')');
+    if(d.combinacoes.length>15) l.push('… e mais '+(d.combinacoes.length-15)+' combinação(ões)');
+    l.unshift('Registros atualizados: '+((d.registros||[]).length)); if((d.falhas||[]).length) l.push('Não sincronizaram: '+d.falhas.length);
+    return l;
+  }
+  if(d.codigoAntes!==undefined){
+    const l=[]; const un=(a)=>(a||[]).filter((x,i,arr)=>arr.indexOf(x)===i);
+    if(String(d.codigoAntes)!==String(d.codigoDepois)) l.push('Código: '+d.codigoAntes+' → '+d.codigoDepois);
+    const na=un(d.nomesAntes); if(!(na.length===1&&na[0]===d.nomeDepois)) l.push('Apresentação: '+na.map(x=>logVal(x)).join(' | ')+' → '+d.nomeDepois);
+    const pa=un(d.principiosAntes); if(!(pa.length===1&&pa[0]===(d.principioDepois||''))) l.push('Princípio ativo: '+pa.map(x=>logVal(x)).join(' | ')+' → '+logVal(d.principioDepois));
+    const qa=un(d.qtdesAntes); if(!(qa.length===1&&String(qa[0])===String(d.qtdeDepois))) l.push('Quantidade por caixa: '+qa.join(' | ')+' → '+d.qtdeDepois);
+    if((d.caixas||[]).length) l.push('Caixas: '+d.caixas.join(', '));
+    if((d.gtinsMovidos||[]).length) l.push('Códigos lidos passados para o novo código: '+d.gtinsMovidos.length);
+    if((d.gtinsMantidos||[]).length) l.push('Códigos lidos mantidos no código antigo: '+d.gtinsMantidos.length);
+    return l;
+  }
+  if(d.destino!==undefined && d.codigo!==undefined){
+    const l=['Código '+d.codigo+' · '+d.nome];
+    if(d.principio) l.push('Princípio ativo: '+d.principio);
+    l.push('Quantidade por caixa: '+d.qtde);
+    l.push((d.caixas||[]).length?'Incluído em: '+d.caixas.join(', '):'Só no catálogo (em nenhuma caixa)');
+    return l;
+  }
+  if(d.antes&&d.depois&&typeof d.antes==='object'&&typeof d.depois==='object'){
+    if(d.antes.itens||d.depois.itens){ const l=logDifCadastro(d.antes,d.depois); return l.length?l:['Nenhuma diferença nos medicamentos e lotes.']; }
+    const l=logDifCampos(d.antes,d.depois); return l.length?l:['Nenhuma diferença nos campos principais.'];
+  }
+  if(typeof d.antes==='string'&&typeof d.depois==='string') return ['Nome: '+d.antes+' → '+d.depois];
+  if(d.codigoLido!==undefined){
+    const l=[]; if(d.antigo && String(d.antigo)!==String(d.codigoLido)) l.push('Código lido: '+d.antigo+' → '+d.codigoLido); else l.push('Código lido: '+d.codigoLido);
+    l.push('Ligado ao medicamento de código '+d.codigoMedicamento); return l;
+  }
+  const l=logResumoObjeto(d); if(rec.acao==='Excluir') l.unshift('Foi removido:'); return l;
+}
 function renderLogAuditoria(){
   const tb=document.querySelector('#audLogTable tbody'); if(!tb) return;
   const lista=listaLogAuditoria(); window.__logRows=lista;
@@ -3051,7 +3303,7 @@ function renderLogAuditoria(){
   tb.innerHTML=lista.map((r,i)=>'<tr><td>'+escLog(r.data?fmtDateBR(r.data):'')+' '+escLog(r.hora||'')+(r.__falhou?'<div class="muted">não sincronizou</div>':'')+'</td>'+
     '<td><b>'+escLog(r.usuarioNome||'—')+'</b>'+(r.matricula?'<div class="muted">'+escLog(r.matricula)+'</div>':'')+'</td>'+
     '<td><span class="badge '+(r.acao==='Excluir'?'danger':(r.acao==='Alterar'?'warn':'grey'))+'">'+escLog(r.acao)+'</span><div class="muted">'+escLog(r.area)+'</div></td>'+
-    '<td>'+escLog(r.resumo)+(r.detalhe?'<div><button class="btn secondary btnVerLog" data-i="'+i+'" style="padding:3px 8px;margin-top:4px;">Ver dados</button></div>':'')+'</td></tr>').join('')||'<tr><td colspan="4" class="muted">Nenhum registro ainda.</td></tr>';
+    '<td>'+escLog(r.resumo)+(r.detalhe?'<div><button class="btn secondary btnVerLog" data-i="'+i+'" style="padding:3px 8px;margin-top:4px;">Ver o que mudou</button></div>':'')+'</td></tr>').join('')||'<tr><td colspan="4" class="muted">Nenhum registro ainda.</td></tr>';
 }
 
 /* ---------------- Verificações adicionais (somente leitura) ---------------- */
@@ -3164,6 +3416,11 @@ function catalogoMedicamentos(){
     const q=String(Number(it.qtde)||0); e.qtdes[q]=(e.qtdes[q]||0)+1;
     e.porCaixa[cid]={nome:c.nome||cid, qtde:Number(it.qtde)||0};
   }); });
+  Object.values(state.catalogoExtra||{}).forEach(ex=>{
+    const k=String(ex.codigo); if(mapa[k]) return;
+    const e=mapa[k]=novo(k); e.semCaixa=true;
+    e.nomes[String(ex.nome||'')]=1; if(ex.principio) e.principios[String(ex.principio)]=1; e.qtdes[String(Number(ex.qtde)||0)]=1;
+  });
   const lidos={};
   Object.values(state.mapeamentos||{}).forEach(m=>{ const k=String(m.codigo); lidos[k]=(lidos[k]||0)+1; });
   Object.keys(lidos).forEach(k=>{ if(!mapa[k]){ mapa[k]=novo(k); mapa[k].orfao=true; } });
@@ -3172,14 +3429,27 @@ function catalogoMedicamentos(){
     e.principio=modaContagem(e.principios)||PRINCIPIO_ATIVO_PADRAO[e.codigo]||'';
     e.qtde=Number(modaContagem(e.qtdes))||0; e.qtdeDiferem=Object.keys(e.qtdes).length>1;
     e.caixas=Object.values(e.porCaixa).map(x=>x.nome);
-    e.faltaEm=ids.filter(cid=>!e.porCaixa[cid]).map(cid=>state.referencia[cid].nome||cid);
+    e.faltaIds=e.semCaixa?[]:ids.filter(cid=>!e.porCaixa[cid]);
+    e.faltaEm=e.faltaIds.map(cid=>state.referencia[cid].nome||cid);
     e.lidos=lidos[e.codigo]||0; return e;
   }).sort((a,b)=>(a.principio||a.nome||'~').localeCompare(b.principio||b.nome||'~')||a.codigo.localeCompare(b.codigo));
+}
+function renderNovoMedCaixas(forcar){
+  const sel=document.getElementById('novoMedDestino'), box=document.getElementById('novoMedCaixas'); if(!sel||!box) return;
+  box.style.display=sel.value==='escolher'?'flex':'none';
+  const btn=document.getElementById('btnAddMedNovo'); if(btn) btn.textContent=sel.value==='catalogo'?'Salvar como mapeado':'Adicionar';
+  if(sel.value!=='escolher') return;
+  const ids=Object.keys(state.referencia||{}); const chave=JSON.stringify(ids.map(c=>[c,state.referencia[c].nome]));
+  if(!forcar && box.dataset.chave===chave) return;
+  const marcados=new Set(Array.from(box.querySelectorAll('.novoMedChk:checked')).map(x=>x.value));
+  box.dataset.chave=chave;
+  box.innerHTML=ids.map(cid=>'<label class="muted" style="display:flex;align-items:center;gap:4px;"><input type="checkbox" class="novoMedChk" value="'+escLog(cid)+'"'+(marcados.has(cid)?' checked':'')+'> '+escLog(state.referencia[cid].nome||cid)+'</label>').join('');
 }
 function renderMedicamentosCatalogo(){
   const tbody=document.querySelector('#medCatTable tbody'); if(!tbody) return;
   const todos=catalogoMedicamentos();
   const cnt=document.getElementById('cntMapMeds'); if(cnt) cnt.textContent='('+todos.filter(e=>!e.orfao).length+')';
+  try{ renderNovoMedCaixas(false); }catch(e){ console.error(e); }
   if(editandoNaTabela(tbody)) return;
   const q=semAcentoMin(uiMedCat.busca||'').trim();
   const lista=todos.filter(e=>!q||semAcentoMin(e.codigo+' '+e.principio+' '+e.variantes.join(' ')).includes(q));
@@ -3190,13 +3460,59 @@ function renderMedicamentosCatalogo(){
     if(e.orfao) return '<tr><td class="muted">—</td><td class="muted">—</td><td class="muted">Não está em nenhuma caixa (só há códigos lidos ligados a ele: '+e.lidos+')</td><td><b>'+escLog(e.codigo)+'</b></td><td></td></tr>';
     const avQtd=e.qtdeDiferem?aviso('⚠️ Diferente entre caixas: '+escLog(Object.values(e.porCaixa).map(x=>x.nome+': '+x.qtde).join(' · '))):'';
     const avNome=e.variantes.length>1?aviso('⚠️ Nomes diferentes: '+escLog(e.variantes.join(' · '))):'';
-    const avCx=e.faltaEm.length?aviso('⚠️ Falta em: '+escLog(e.faltaEm.join(', '))):aviso('Em '+e.caixas.length+' caixa(s)'+(e.lidos?' · '+e.lidos+' código(s) lido(s)':''));
+    const avCx=e.semCaixa?aviso('Só no catálogo (em nenhuma caixa)'+(e.lidos?' · '+e.lidos+' código(s) lido(s)':'')):(e.faltaEm.length?aviso('Não está em: '+escLog(e.faltaEm.join(', '))):aviso('Em '+e.caixas.length+' caixa(s)'+(e.lidos?' · '+e.lidos+' código(s) lido(s)':'')));
+    const botoes='<button class="btn btnSalvarMed" data-cod="'+escLog(e.codigo)+'">Salvar</button>'+((e.semCaixa||e.faltaEm.length)?'<div style="margin-top:6px;"><button class="btn secondary btnIncluirMed" data-cod="'+escLog(e.codigo)+'" style="padding:5px 9px;">Incluir em caixas…</button></div>':'')+(e.semCaixa?'<div style="margin-top:6px;"><button class="btn danger btnRemoverMedCat" data-cod="'+escLog(e.codigo)+'" style="padding:5px 9px;">Remover</button></div>':'');
     return '<tr><td><input class="edit-med-pri" type="text" value="'+escLog(e.principio)+'" style="width:100%;min-width:150px;"></td>'+
       '<td><input class="edit-med-qtd" type="number" min="0" step="1" value="'+e.qtde+'" style="width:72px;">'+avQtd+'</td>'+
       '<td><input class="edit-med-nome" type="text" value="'+escLog(e.nome)+'" style="width:100%;min-width:220px;">'+avNome+avCx+'</td>'+
       '<td><input class="edit-med-cod" type="text" value="'+escLog(e.codigo)+'" style="width:100%;min-width:90px;"></td>'+
-      '<td><button class="btn btnSalvarMed" data-cod="'+escLog(e.codigo)+'">Salvar</button></td></tr>';
+      '<td>'+botoes+'</td></tr>';
   }).join('')+(lista.length>vis.length?'<tr><td colspan="5"><button class="btn secondary btnMaisMedCat">Mostrar mais ('+(lista.length-vis.length)+' restantes)</button></td></tr>':'')||'<tr><td colspan="5" class="muted">Nenhum medicamento encontrado.</td></tr>';
+}
+async function salvarCatalogoExtra(){
+  if(!dbApi) return true;
+  await comTempo(Promise.resolve(dbApi.doc('meta/catalogoMedicamentos').set({itens:state.catalogoExtra||{}, atualizadoEm:new Date().toISOString()})), 20000);
+  return true;
+}
+function subscribeCatalogoExtra(){
+  try{ dbApi.doc('meta/catalogoMedicamentos').onSnapshot(d=>{ state.catalogoExtra=(d.exists&&d.data()&&d.data().itens)||{}; renderMedicamentosCatalogo(); try{ renderMapeamentoTable(); renderAuditoriaCadastros(); }catch(e){ console.error(e); } }, err=>console.error(err)); }catch(e){ console.error(e); }
+}
+async function salvarMedicamentoCatalogo(codAntigo, d){
+  state.catalogoExtra=state.catalogoExtra||{};
+  const atual=state.catalogoExtra[codAntigo]; if(!atual) return false;
+  const mudaCodigo=d.codigo!==codAntigo;
+  if(mudaCodigo){
+    const emCaixa=Object.values(state.referencia||{}).some(c=>(c.itens||[]).some(it=>String(it.codigo)===d.codigo));
+    if(emCaixa||state.catalogoExtra[d.codigo]){ mostrarToast('O código '+d.codigo+' já está cadastrado.','erro'); return false; }
+  }
+  if(!mudaCodigo && atual.nome===d.nome && String(atual.principio||'')===d.principio && Number(atual.qtde)===d.qtde){ mostrarToast('Nada para alterar.'); return false; }
+  const gtins=mudaCodigo?Object.entries(state.mapeamentos||{}).filter(([k,m])=>String(m.codigo)===codAntigo).map(([k])=>k):[];
+  const ok=await confirmarEstilizado('Salvar no catálogo?','<div class="muted">'+(mudaCodigo?'<b>Código:</b> '+escLog(codAntigo)+' → <b>'+escLog(d.codigo)+'</b><br>':'')+'<b>Apresentação:</b> '+escLog(d.nome)+'<br><b>Princípio ativo:</b> '+escLog(d.principio||'(vazio)')+'<br><b>Quantidade:</b> '+d.qtde+'<br><br>Este medicamento não está em nenhuma caixa: só o catálogo muda.</div>','Salvar','Cancelar');
+  if(!ok) return false;
+  let mover=false;
+  if(gtins.length) mover=await confirmarEstilizado('Códigos lidos (GTIN)','<div class="muted">Há <b>'+gtins.length+'</b> código(s) lido(s) ligados ao código antigo <b>'+escLog(codAntigo)+'</b>. Passar para o novo código <b>'+escLog(d.codigo)+'</b>?</div>','Passar para o novo','Manter no antigo');
+  if(mudaCodigo) delete state.catalogoExtra[codAntigo];
+  state.catalogoExtra[d.codigo]=Object.assign({}, atual, {codigo:d.codigo, nome:d.nome, principio:d.principio, qtde:d.qtde, atualizadoEm:new Date().toISOString()});
+  let falhas=0;
+  try{ await salvarCatalogoExtra(); }catch(e){ falhas++; console.error(e); }
+  if(mover){ for(const k of gtins){ try{ await saveMapeamento(k, d.codigo); }catch(e){ falhas++; console.error(e); } } }
+  if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  renderAll(); renderMedicamentosCatalogo();
+  mostrarToast(falhas?'⚠️ Salvo, mas não sincronizou agora.':'✅ Catálogo atualizado.', falhas?'erro':undefined);
+  registrarLog('Medicamentos','Alterar','Catálogo (sem caixa) '+codAntigo+(mudaCodigo?' → '+d.codigo:'')+': '+d.nome, {antes:atual, depois:state.catalogoExtra[d.codigo], gtinsMovidos:mover?gtins:[]});
+  return true;
+}
+async function removerMedicamentoCatalogo(codigo){
+  const ex=(state.catalogoExtra||{})[String(codigo)]; if(!ex) return false;
+  const lidos=Object.values(state.mapeamentos||{}).filter(m=>String(m.codigo)===String(codigo)).length;
+  const ok=await confirmarEstilizado('Remover do catálogo?','<div class="muted"><b>'+escLog(ex.nome)+'</b> ('+escLog(codigo)+') deixa de existir no catálogo.'+(lidos?'<br><br>Há <b>'+lidos+'</b> código(s) lido(s) ligados a ele; eles passarão a aparecer na Auditoria como “sem medicamento”.':'')+'</div>','Remover','Cancelar');
+  if(!ok) return false;
+  delete state.catalogoExtra[String(codigo)];
+  let falha=false; try{ await salvarCatalogoExtra(); }catch(e){ falha=true; console.error(e); }
+  renderAll(); renderMedicamentosCatalogo();
+  mostrarToast(falha?'⚠️ Removido, mas não sincronizou agora.':'✅ Removido do catálogo.', falha?'erro':undefined);
+  registrarLog('Medicamentos','Excluir','Removido do catálogo (sem caixa): '+ex.nome+' ('+codigo+')', ex);
+  return true;
 }
 function medCaixaEmUso(){
   const locks=Object.entries(state.emUso||{}).filter(([id,l])=>l&&l.atualizadoEm&&(Date.now()-new Date(l.atualizadoEm).getTime()<10*60*1000));
@@ -3216,6 +3532,8 @@ function medCodigoComoItem(ref, cod){ return (typeof ref==='number'&&/^\d{1,15}$
 async function alterarMedicamentoEmTodas(codAntigo, dados){
   codAntigo=String(codAntigo);
   const d=medValidarCampos(dados); if(!d) return false;
+  const emAlgumaCaixa=Object.values(state.referencia||{}).some(c=>(c.itens||[]).some(it=>String(it.codigo)===codAntigo));
+  if(!emAlgumaCaixa && (state.catalogoExtra||{})[codAntigo]) return salvarMedicamentoCatalogo(codAntigo, d);
   if(medCaixaEmUso()) return false;
   const mudaCodigo=d.codigo!==codAntigo;
   const itens=[], conflito=[];
@@ -3262,29 +3580,46 @@ async function alterarMedicamentoEmTodas(codAntigo, dados){
   registrarLog('Medicamentos','Alterar',(mudaCodigo?'Troca '+codAntigo+' → '+d.codigo+': ':'Código '+codAntigo+': ')+nomesAntes.join(' | ')+' → '+d.nome+' · qtde '+d.qtde+' ('+caixas.length+' caixa(s)'+(gtins.length?', '+movidos+' código(s) lido(s) movido(s)':'')+')', {codigoAntes:codAntigo, codigoDepois:d.codigo, nomesAntes:nomesAntes, nomeDepois:d.nome, principiosAntes:priAntes, principioDepois:d.principio, qtdesAntes:qtdAntes, qtdeDepois:d.qtde, caixas:nomesCaixas, gtinsMovidos:mover?gtins:[], gtinsMantidos:mover?[]:gtins});
   return true;
 }
-async function adicionarMedicamentoEmTodas(dados){
+async function adicionarMedicamentoEmTodas(dados, destino, escolhidas){
+  destino=destino||'todas';
   const d=medValidarCampos(dados); if(!d) return false;
   if(d.qtde<1){ mostrarToast('Informe a quantidade por caixa (mínimo 1).','erro'); return false; }
-  if(medCaixaEmUso()) return false;
+  state.catalogoExtra=state.catalogoExtra||{};
   const ids=Object.keys(state.referencia||{});
-  if(!ids.length){ mostrarToast('Nenhuma caixa cadastrada.','erro'); return false; }
-  const jaTem=ids.filter(cid=>(state.referencia[cid].itens||[]).some(it=>String(it.codigo)===d.codigo)).map(cid=>state.referencia[cid].nome||cid);
-  if(jaTem.length){ mostrarToast('O código '+d.codigo+' já está cadastrado ('+jaTem.join(', ')+'). Para mudar, edite na lista abaixo.','erro'); return false; }
-  const nomesCaixas=ids.map(cid=>state.referencia[cid].nome||cid);
-  const ok=await confirmarEstilizado('Adicionar em todas as caixas?','<div class="muted"><b>'+escLog(d.nome)+'</b><br>Código <b>'+escLog(d.codigo)+'</b>'+(d.principio?' · '+escLog(d.principio):'')+' · <b>'+d.qtde+'</b> por caixa<br><br>Entra em '+ids.length+' caixa(s): '+escLog(nomesCaixas.join(', '))+'.<br>Lotes e validades ficam em branco até a reposição.</div>','Adicionar','Cancelar');
+  const alvo=destino==='todas'?ids:(destino==='escolher'?(escolhidas||[]).filter(c=>ids.indexOf(c)>=0):[]);
+  if(destino==='escolher' && !alvo.length){ mostrarToast('Marque pelo menos uma caixa.','erro'); return false; }
+  if(destino!=='catalogo' && !ids.length){ mostrarToast('Nenhuma caixa cadastrada.','erro'); return false; }
+  const nomeCx=(cid)=>state.referencia[cid].nome||cid;
+  const temCodigo=(cid)=>(state.referencia[cid].itens||[]).some(it=>String(it.codigo)===d.codigo);
+  if(alvo.length){
+    if(medCaixaEmUso()) return false;
+    const jaTem=alvo.filter(temCodigo).map(nomeCx);
+    if(jaTem.length){ mostrarToast('O código '+d.codigo+' já está em: '+jaTem.join(', ')+'. Para mudar, edite na lista abaixo.','erro'); return false; }
+  } else {
+    const emCx=ids.filter(temCodigo).map(nomeCx);
+    if(emCx.length||state.catalogoExtra[d.codigo]){ mostrarToast('O código '+d.codigo+' já está cadastrado'+(emCx.length?' ('+emCx.join(', ')+')':'')+'. Para mudar, edite na lista abaixo.','erro'); return false; }
+  }
+  const nomesCaixas=alvo.map(nomeCx);
+  const ok=await confirmarEstilizado(alvo.length?'Adicionar nas caixas?':'Salvar como mapeado?','<div class="muted"><b>'+escLog(d.nome)+'</b><br>Código <b>'+escLog(d.codigo)+'</b>'+(d.principio?' · '+escLog(d.principio):'')+' · <b>'+d.qtde+'</b> por caixa<br><br>'+(alvo.length?'Entra em '+alvo.length+' caixa(s): '+escLog(nomesCaixas.join(', '))+'.<br>Lotes e validades ficam em branco até a reposição.':'Não entra em nenhuma caixa: fica salvo no catálogo, disponível para ligar códigos lidos (GTIN). Dá para incluir nas caixas depois.')+'</div>','Confirmar','Cancelar');
   if(!ok) return false;
-  ids.forEach(cid=>{
-    const it=novoItemVazio(); it.codigo=/^\d{1,15}$/.test(d.codigo)?Number(d.codigo):d.codigo; it.medicamento=d.nome; it.qtde=d.qtde;
-    if(d.principio) it.principioAtivo=d.principio;
-    state.referencia[cid].itens=(state.referencia[cid].itens||[]).concat([it]);
-  });
   let falhas=0;
-  for(const cid of ids){ try{ await salvarReferenciaAuditada(cid); }catch(e){ falhas++; console.error(e); } }
+  if(alvo.length){
+    alvo.forEach(cid=>{
+      const it=novoItemVazio(); it.codigo=/^\d{1,15}$/.test(d.codigo)?Number(d.codigo):d.codigo; it.medicamento=d.nome; it.qtde=d.qtde;
+      if(d.principio) it.principioAtivo=d.principio;
+      state.referencia[cid].itens=(state.referencia[cid].itens||[]).concat([it]);
+    });
+    for(const cid of alvo){ try{ await salvarReferenciaAuditada(cid); }catch(e){ falhas++; console.error(e); } }
+    if(state.catalogoExtra[d.codigo]){ delete state.catalogoExtra[d.codigo]; try{ await salvarCatalogoExtra(); }catch(e){ falhas++; console.error(e); } }
+  } else {
+    state.catalogoExtra[d.codigo]={codigo:d.codigo, nome:d.nome, principio:d.principio, qtde:d.qtde, criadoEm:new Date().toISOString(), criadoPor:quemAgora().usuarioNome};
+    try{ await salvarCatalogoExtra(); }catch(e){ falhas++; console.error(e); }
+  }
   if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
   ['novoMedPri','novoMedNome','novoMedCod','novoMedQtd'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value=''; });
   renderAll(); renderMedicamentosCatalogo();
-  mostrarToast(falhas?('⚠️ Adicionado, mas '+falhas+' caixa(s) não sincronizaram agora.'):('✅ Adicionado em '+ids.length+' caixa(s).'), falhas?'erro':undefined);
-  registrarLog('Medicamentos','Criar','Novo medicamento '+d.codigo+' · '+d.nome+' · qtde '+d.qtde+' ('+ids.length+' caixa(s))', {codigo:d.codigo, nome:d.nome, principio:d.principio, qtde:d.qtde, caixas:nomesCaixas});
+  mostrarToast(falhas?('⚠️ Salvo, mas '+falhas+' item(ns) não sincronizaram agora.'):(alvo.length?('✅ Adicionado em '+alvo.length+' caixa(s).'):'✅ Salvo como mapeado (sem caixa).'), falhas?'erro':undefined);
+  registrarLog('Medicamentos','Criar','Novo medicamento '+d.codigo+' · '+d.nome+' · qtde '+d.qtde+' ('+(alvo.length?alvo.length+' caixa(s)':'só catálogo')+')', {codigo:d.codigo, nome:d.nome, principio:d.principio, qtde:d.qtde, destino:destino, caixas:nomesCaixas});
   return true;
 }
 function calcularAtualizacaoNomesHistorico(){
@@ -4107,6 +4442,7 @@ setTimeout(()=>corrigirLotesClassificadosErrado().catch(console.error), 2500);
       subscribeEmUso();
       subscribeLacres();
       subscribeLogAuditoria();
+      subscribeCatalogoExtra();
     } catch(e){
       console.error(e);
       document.getElementById('dbBanner').innerHTML = '<div class="banner">Não foi possível conectar ao banco compartilhado agora (verifique a conexão com a internet). Trabalhando em modo local nesta sessão.</div>';
@@ -4118,6 +4454,7 @@ setTimeout(()=>corrigirLotesClassificadosErrado().catch(console.error), 2500);
   }
   fillUsuarioSelect();
   await garantirUsuarioSelecionado();
+  await lembrarPinSeFaltar();
   await oferecerRetomarRascunho();
 }
 
@@ -4132,14 +4469,22 @@ async function aoMudarCaixaSelect(e){
 }
 document.getElementById('caixaSelect').addEventListener('change', aoMudarCaixaSelect);
 document.getElementById('usuarioSelect').addEventListener('change', async (e)=>{
-  if (e.target.value === '__novo__'){
+  const anterior=state.usuarioId||''; const alvo=e.target.value;
+  if (alvo === '__novo__'){
     const dados = await promptNovoUsuarioRapido();
-    if (dados){ const id = await addUsuario(dados.nome, dados.matricula); state.usuarioId = id; }
-    fillUsuarioSelect(); saveLocalPrefs();
-    return;
+    if (dados){
+      const id = await addUsuario(dados.nome, dados.matricula);
+      if (await cadastrarPinUsuario(id,{obrigatorio:true})){
+        if (await confirmarSairDaBipagem({msg:'Ao trocar de usuário, a bipagem em andamento passa a ser <b>do novo usuário</b>.', sair:'Trocar mesmo assim'})) aplicarTrocaUsuario(id);
+      }
+    }
+    fillUsuarioSelect(); return;
   }
-  state.usuarioId = e.target.value || null;
-  saveLocalPrefs();
+  if (alvo === anterior) return;
+  if (!alvo){ aplicarTrocaUsuario(null); return; }
+  if (!(await confirmarSairDaBipagem({msg:'Ao trocar de usuário, a bipagem em andamento passa a ser <b>do novo usuário</b>.', sair:'Trocar mesmo assim'}))){ fillUsuarioSelect(); return; }
+  if (await autenticarUsuario(alvo)) aplicarTrocaUsuario(alvo);
+  else fillUsuarioSelect();
 });
 
 document.getElementById('btnTrocarCaixaModo').addEventListener('click', ()=>abrirSeletorBipagem());
@@ -4307,6 +4652,8 @@ document.getElementById('btnAddUsuario').addEventListener('click', async ()=>{
   document.getElementById('novoUsuarioNome').value=''; document.getElementById('novoUsuarioMatricula').value='';
 });
 document.querySelector('#usuariosTable tbody').addEventListener('click', async (e)=>{
+  const bs = e.target.closest('.btnSenhaUsuario');
+  if (bs){ await alterarSenhaUsuario(bs.dataset.id); return; }
   const btn = e.target.closest('.btnDelUsuario');
   if (!btn) return;
   const id = btn.dataset.id;
@@ -4473,14 +4820,27 @@ document.getElementById('audFiltroTipo').addEventListener('change', renderAudito
 document.querySelector('#audLogTable tbody').addEventListener('click', async e=>{
   const btn=e.target.closest('.btnVerLog'); if(!btn) return;
   const r=(window.__logRows||[])[Number(btn.dataset.i)]; if(!r||!r.detalhe) return;
-  let txt=r.detalhe; try{ txt=JSON.stringify(JSON.parse(r.detalhe),null,2); }catch(err){}
-  const ok=await confirmarEstilizado('Dados do registro','<div class="muted">'+escLog(r.acao)+' · '+escLog(r.area)+' · '+escLog(r.usuarioNome||'')+'</div><pre class="aud-pre">'+escLog(txt)+'</pre>','Copiar','Fechar');
-  if(ok){ try{ await navigator.clipboard.writeText(txt); mostrarToast('Copiado.'); }catch(err){ mostrarToast('Não foi possível copiar.','erro'); } }
+  const linhas=descreverLog(r);
+  const corpo='<div class="muted">'+escLog(r.resumo||'')+'</div>'+(linhas.length?'<ul class="aud-mud">'+linhas.map(l=>'<li>'+escLog(l)+'</li>').join('')+'</ul>':'<div class="muted" style="margin-top:6px;">Sem mais detalhes além do resumo.</div>');
+  const res=await confirmarEstilizado('O que mudou', corpo, 'Fechar', 'Copiar texto');
+  if(res===false){ try{ await navigator.clipboard.writeText((r.resumo||'')+'\n'+linhas.map(l=>'- '+l).join('\n')); mostrarToast('Copiado.'); }catch(err){ mostrarToast('Não foi possível copiar.','erro'); } }
 });
 document.getElementById('btnBaixarLog').addEventListener('click', ()=>{ baixarArquivo('registro-de-acoes-'+dataLocalISO(new Date())+'.json', JSON.stringify(listaLogAuditoria(),null,2), 'application/json'); });
 
 document.querySelector('#medCatTable tbody').addEventListener('click', async e=>{
   if(e.target.closest('.btnMaisMedCat')){ uiMedCat.limite+=40; renderMedicamentosCatalogo(); return; }
+  const rm=e.target.closest('.btnRemoverMedCat'); if(rm){ await removerMedicamentoCatalogo(rm.dataset.cod); return; }
+  const inc=e.target.closest('.btnIncluirMed');
+  if(inc){
+    const m=catalogoMedicamentos().find(x=>x.codigo===inc.dataset.cod); if(!m) return;
+    const set=(id,v)=>{ const el=document.getElementById(id); if(el) el.value=v; };
+    set('novoMedPri',m.principio); set('novoMedNome',m.nome); set('novoMedCod',m.codigo); set('novoMedQtd',m.qtde||'');
+    set('novoMedDestino','escolher'); const box=document.getElementById('novoMedCaixas'); if(box) box.dataset.chave='';
+    renderNovoMedCaixas(true);
+    document.querySelectorAll('#novoMedCaixas .novoMedChk').forEach(c=>{ c.checked=m.faltaIds.indexOf(c.value)>=0; });
+    const det=document.getElementById('medNovoBox'); if(det){ det.open=true; det.scrollIntoView({behavior:'smooth', block:'center'}); }
+    return;
+  }
   const b=e.target.closest('.btnSalvarMed'); if(!b) return;
   const tr=b.closest('tr'); const v=(c)=>{ const el=tr.querySelector(c); return el?el.value:''; };
   await alterarMedicamentoEmTodas(b.dataset.cod, {codigo:v('.edit-med-cod'), nome:v('.edit-med-nome'), principio:v('.edit-med-pri'), qtde:v('.edit-med-qtd')});
@@ -4493,8 +4853,10 @@ document.getElementById('btnPrevHistNomes').addEventListener('click', ()=>{ prev
 document.getElementById('btnAplicarHistNomes').addEventListener('click', async ()=>{ await aplicarNomesHistorico(); });
 document.getElementById('btnAddMedNovo').addEventListener('click', async ()=>{
   const v=(id)=>document.getElementById(id).value;
-  await adicionarMedicamentoEmTodas({codigo:v('novoMedCod'), nome:v('novoMedNome'), principio:v('novoMedPri'), qtde:v('novoMedQtd')});
+  const escolhidas=Array.from(document.querySelectorAll('#novoMedCaixas .novoMedChk:checked')).map(x=>x.value);
+  await adicionarMedicamentoEmTodas({codigo:v('novoMedCod'), nome:v('novoMedNome'), principio:v('novoMedPri'), qtde:v('novoMedQtd')}, v('novoMedDestino'), escolhidas);
 });
+document.getElementById('novoMedDestino').addEventListener('change', ()=>renderNovoMedCaixas(true));
 document.getElementById('btnIrNovoMed').addEventListener('click', ()=>{
   uiMap.aba='medicamentos'; aplicarAbaMapeamento();
   const box=document.getElementById('medNovoBox'); if(box){ box.open=true; const el=document.getElementById('novoMedPri'); if(el) el.focus(); }
