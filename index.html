@@ -1327,10 +1327,10 @@ document.addEventListener('click', (e)=>{
   } else if (e.target.id === 'nuCancel'){ closeModal(null); }
 });
 
-async function garantirUsuarioSelecionado(){
-  if (state.usuarioId && state.usuarios[state.usuarioId]) return;
+async function garantirUsuarioSelecionado(forcar){
+  if (!forcar && state.usuarioId && state.usuarios[state.usuarioId]) return;
   const entradas = Object.entries(state.usuarios);
-  const opts = entradas.map(([id,u])=>'<option value="'+id+'">'+esc(u.nome)+(u.matricula?' ('+esc(u.matricula)+')':'')+'</option>').join('');
+  const opts = entradas.map(([id,u])=>'<option value="'+id+'"'+(id===state.usuarioId?' selected':'')+'>'+esc(u.nome)+(u.matricula?' ('+esc(u.matricula)+')':'')+'</option>').join('');
   const html = '<h3>Quem está usando o app agora?</h3>' +
     '<div class="muted" style="margin-bottom:10px;">Selecione seu nome antes de continuar. Isso identifica quem fez cada reposição e conferência.</div>' +
     '<div class="row"><select id="selInicial" class="small-input">' + opts + '<option value="__novo__">+ Novo usuário…</option></select></div>' +
@@ -1341,15 +1341,15 @@ async function garantirUsuarioSelecionado(){
     if (dados){
       const id = await addUsuario(dados.nome, dados.matricula);
       if (await cadastrarPinUsuario(id,{obrigatorio:true})) aplicarTrocaUsuario(id);
-      else return garantirUsuarioSelecionado();
+      else return garantirUsuarioSelecionado(forcar);
     } else {
-      return garantirUsuarioSelecionado();
+      return garantirUsuarioSelecionado(forcar);
     }
   } else if (escolha){
     if (await autenticarUsuario(escolha)) aplicarTrocaUsuario(escolha);
-    else return garantirUsuarioSelecionado();
+    else return garantirUsuarioSelecionado(forcar);
   } else {
-    return garantirUsuarioSelecionado();
+    return garantirUsuarioSelecionado(forcar);
   }
 }
 document.addEventListener('click', (e)=>{
@@ -2967,6 +2967,7 @@ function atualizarContadoresMapeamento(){
 function aplicarAbaMapeamento(){
   ['codigos','medicamentos','lotes','auditoria'].forEach(k=>{ const c=document.getElementById('mapCard-'+k); if(c) c.style.display = (k===uiMap.aba)?'':'none'; });
   document.querySelectorAll('#mapSubnav button').forEach(b=>b.classList.toggle('active', b.dataset.mapaba===uiMap.aba));
+  abrirAuditoriaSeVisivel();
 }
 function renderMapeamentoTable(){
   try{ renderMedicamentosCatalogo(); }catch(e){ console.error(e); }
@@ -3161,6 +3162,7 @@ function renderAuditoriaCadastros(){
   const tbody=document.querySelector('#auditoriaTable tbody');
   const resumo=document.getElementById('auditoriaResumo');
   if(!tbody||!resumo) return;
+  if(!auditoriaVisivel()) return;   /* análise pesada: só com a tela aberta */
   const rows=analisarCadastrosSuspeitos();
   preencherSelectAud('audFiltroTipo', Array.from(new Set(rows.map(r=>r.tipo))).sort(), 'Todos os tipos');
   const fq=semAcentoMin((document.getElementById('audBusca')||{}).value||'').trim(), ft=(document.getElementById('audFiltroTipo')||{}).value||'';
@@ -3192,6 +3194,9 @@ function registrarLog(area, acao, resumo, detalhe, quemFixo){
     });
   }catch(e){ console.error('registrarLog', e); }
 }
+function garantirAssinaturaLog(){ if(window.__logAssinado||!dbApi) return; window.__logAssinado=true; subscribeLogAuditoria(); }
+function auditoriaVisivel(){ return abaAtual==='mapeamento' && uiMap.aba==='auditoria'; }
+function abrirAuditoriaSeVisivel(){ if(auditoriaVisivel()){ garantirAssinaturaLog(); renderAuditoriaCadastros(); } }
 function subscribeLogAuditoria(){
   try{
     dbApi.collection('logAuditoria').orderBy('criadoEm','desc').limit(300).onSnapshot(snap=>{ state.logAuditoria=snap.docs.map(d=>d.data()); renderLogAuditoria(); }, err=>{ console.error(err); state.logFalhou=true; renderLogAuditoria(); });
@@ -4013,17 +4018,17 @@ async function ensureSeed(){
     for (const c of CAIXAS){ await dbApi.doc('statusCaixas/'+c.id).set({status:'pronta', localizacao:'Farmácia 1008', atualizadoPor:'(seed)', atualizadoEm:new Date().toISOString()}); }
     await dbApi.doc('meta/seed').set({seeded:true, em:new Date().toISOString()});
   }
-  await ensureGtinSeeds();
+  ensureGtinSeeds().catch(console.error);   /* em segundo plano: não segura a abertura */
 }
 async function ensureGtinSeeds(){
-  for (const gtin of Object.keys(GTIN_SEED)){
+  await Promise.all(Object.keys(GTIN_SEED).map(async gtin=>{
     try{
       const doc = await dbApi.doc('mapeamentos/'+encodeURIComponent(gtin)).get();
       if (!doc.exists){
         await dbApi.doc('mapeamentos/'+encodeURIComponent(gtin)).set({codigo: GTIN_SEED[gtin], criadoEm:new Date().toISOString(), origem:'pré-cadastrado'});
       }
     } catch(e){ console.error('erro ao pré-cadastrar GTIN', gtin, e); }
-  }
+  }));
 }
 function subscribeReferencia(){ dbApi.collection('referencia').onSnapshot(snap=>{ snap.docs.forEach(d=>{ state.referencia[d.id] = d.data(); }); renderAll(); }, err=>console.error(err)); }
 function subscribeHistorico(){ dbApi.collection('historico').orderBy('criadoEm','desc').limit(400).onSnapshot(snap=>{ state.historico = snap.docs.map(d=>d.data()).sort((a,b)=>horarioHistorico(b)-horarioHistorico(a));   /* mais recente primeiro: a "última reposição" depende disso */ renderHistorico(); renderRepInfoPanel(); }, err=>console.error(err)); }
@@ -4388,6 +4393,7 @@ async function switchTab(tab){
   }
   if (tab==='consultar') setTimeout(()=>document.getElementById('consultaInput').focus(), 50);
   if (tab==='lacres') prepararFormLacre();
+  if (tab==='mapeamento') abrirAuditoriaSeVisivel();
   return true;
 }
 function updateClock(){
@@ -4441,7 +4447,6 @@ setTimeout(()=>corrigirLotesClassificadosErrado().catch(console.error), 2500);
       subscribeStatusCaixas();
       subscribeEmUso();
       subscribeLacres();
-      subscribeLogAuditoria();
       subscribeCatalogoExtra();
     } catch(e){
       console.error(e);
@@ -4453,7 +4458,7 @@ setTimeout(()=>corrigirLotesClassificadosErrado().catch(console.error), 2500);
     initLocalFallback();
   }
   fillUsuarioSelect();
-  await garantirUsuarioSelecionado();
+  await garantirUsuarioSelecionado(true);
   await lembrarPinSeFaltar();
   await oferecerRetomarRascunho();
 }
